@@ -6,6 +6,11 @@ PUNTO_USD = 2.0        # valor del punto de MNQ por contrato
 COSTE_LADO_USD = 0.60  # comision 0,25 + tasa CME 0,35 por lado (cifras de IBKR segun Perplexity)
 
 
+OBJETIVO_R = 3.0        # objetivo en multiplos de R
+TRAILING_VELAS = 3      # tras 1,5R el stop sigue al maximo/minimo de las ultimas N velas (None = sin trailing)
+TRAILING_ATR = 0.1      # holgura del trailing en multiplos del ATR(14) de 15m
+
+
 def agregar_15m(m1):
     # m1: velas de 1 minuto con columnas open, high, low, close e indice de tiempo
     v = m1.resample("15min", label="left", closed="left").agg(
@@ -50,8 +55,46 @@ def buscar_salida(posteriores, lado, stop, objetivo):
     return None
 
 
-def operaciones_orb(df, objetivo_r=2.0, slippage_puntos=0.0, ema_span=200):
+def calcular_atr(df, n=14):
+    # ATR(14): media de los 14 ultimos rangos verdaderos
+    prev = df["close"].shift(1)
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(axis=1)
+    return tr.rolling(n).mean()
+
+
+def seguir_posicion(posteriores, lado, stop, objetivo, entrada, R, atr_post,
+                    trailing_velas=TRAILING_VELAS, trailing_atr=TRAILING_ATR):
+    # como buscar_salida, pero tras tocar 1,5R el stop sube (largo) o baja (corto) siguiendo las ultimas N velas.
+    # El nuevo stop vale desde la vela siguiente. Devuelve ((precio, motivo) o None, stop_actual)
+    stop_act, toco_15 = stop, False
+    r15 = entrada + lado * 1.5 * R
+    alto, bajo = posteriores["high"].to_numpy(), posteriores["low"].to_numpy()
+    for j in range(len(posteriores)):
+        if lado == 1:
+            if bajo[j] <= stop_act:       # si toca stop y objetivo en la misma vela, cuenta el stop
+                return (stop_act, "stop" if stop_act == stop else "protegido"), stop_act
+            if alto[j] >= objetivo:
+                return (objetivo, "objetivo"), stop_act
+            toco_15 = toco_15 or alto[j] >= r15
+        else:
+            if alto[j] >= stop_act:
+                return (stop_act, "stop" if stop_act == stop else "protegido"), stop_act
+            if bajo[j] <= objetivo:
+                return (objetivo, "objetivo"), stop_act
+            toco_15 = toco_15 or bajo[j] <= r15
+        if trailing_velas and toco_15 and not np.isnan(atr_post[j]):
+            k0 = max(j - trailing_velas + 1, 0)
+            if lado == 1:
+                stop_act = max(stop_act, alto[k0:j + 1].max() - trailing_atr * atr_post[j])
+            else:
+                stop_act = min(stop_act, bajo[k0:j + 1].min() + trailing_atr * atr_post[j])
+    return None, stop_act
+
+
+def operaciones_orb(df, objetivo_r=OBJETIVO_R, slippage_puntos=0.0, ema_span=200,
+                    trailing_velas=TRAILING_VELAS, trailing_atr=TRAILING_ATR):
     # df: velas de 15m con indice con zona horaria America/New_York
+    atr = calcular_atr(df)
     ema = df["close"].ewm(span=ema_span, adjust=False, min_periods=ema_span).mean()
     filas = []
     for dia, d in df.groupby(df.index.date):
@@ -67,7 +110,8 @@ def operaciones_orb(df, objetivo_r=2.0, slippage_puntos=0.0, ema_span=200):
             continue
         i, _, lado, px, stop, R = hallada
         objetivo = px + lado * objetivo_r * R
-        res = buscar_salida(sesion.iloc[i + 1:], lado, stop, objetivo)
+        res, _ = seguir_posicion(sesion.iloc[i + 1:], lado, stop, objetivo, px, R,
+                                 atr.reindex(sesion.index).to_numpy()[i + 1:], trailing_velas, trailing_atr)
         salida, motivo = res if res is not None else (sesion["close"].iloc[-1], "fin_sesion")
         entrada_ef = px + lado * slippage_puntos
         salida_ef = salida - lado * slippage_puntos
@@ -80,7 +124,8 @@ def operaciones_orb(df, objetivo_r=2.0, slippage_puntos=0.0, ema_span=200):
     return pd.DataFrame(filas)
 
 
-def evaluar_hoy(df, ahora, objetivo_r=2.0, ema_span=200):
+def evaluar_hoy(df, ahora, objetivo_r=OBJETIVO_R, ema_span=200,
+                trailing_velas=TRAILING_VELAS, trailing_atr=TRAILING_ATR):
     # df: velas de 15m ya cerradas (indice America/New_York); ahora: hora actual de Nueva York
     ema = df["close"].ewm(span=ema_span, adjust=False, min_periods=ema_span).mean()
     out = {"ultima_vela": df.index[-1], "ultimo_cierre": df["close"].iloc[-1], "ema": ema.iloc[-1]}
@@ -103,7 +148,10 @@ def evaluar_hoy(df, ahora, objetivo_r=2.0, ema_span=200):
     i, t, lado, px, stop, R = hallada
     objetivo = px + lado * objetivo_r * R
     out.update(hora_entrada=t, lado=lado, entrada=px, stop=stop, objetivo=objetivo, R=R)
-    res = buscar_salida(sesion.iloc[i + 1:], lado, stop, objetivo)
+    atr_s = calcular_atr(df).reindex(sesion.index).to_numpy()
+    res, stop_act = seguir_posicion(sesion.iloc[i + 1:], lado, stop, objetivo, px, R,
+                                    atr_s[i + 1:], trailing_velas, trailing_atr)
+    out["stop_actual"] = stop_act
     if res is not None:
         out["estado"] = "CERRADA"
         out["salida"], out["motivo"] = res

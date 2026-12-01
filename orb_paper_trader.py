@@ -139,10 +139,11 @@ def run_cycle(cfg):
                 "stop": float(r["stop"]),
                 "objetivo": float(r["objetivo"]),
                 "R_puntos": float(r["R"]),
+                "stop_actual": float(r["stop_actual"]),
                 "riesgo_usd": riesgo,
             }
             print(f"  [ABIERTA] {clave} {state['open'][clave]['lado']} | Entrada {r['entrada']:.2f} "
-                  f"| Stop {r['stop']:.2f} | Objetivo {r['objetivo']:.2f}")
+                  f"| Stop {r['stop_actual']:.2f} | Objetivo {r['objetivo']:.2f}")
 
         elif es_hoy:
             print(f"  [{estado}] {clave}")
