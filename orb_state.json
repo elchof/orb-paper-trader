@@ -1,6 +1,17 @@
 {
   "balance": 100.25,
-  "open": {},
+  "open": {
+    "2026-12-23": {
+      "lado": "LARGO",
+      "hora_entrada": "2026-12-23 09:30:00-05:00",
+      "entrada": 27958.25,
+      "stop": 27701.0,
+      "objetivo": 28730.0,
+      "R_puntos": 257.25,
+      "stop_actual": 27701.0,
+      "riesgo_usd": 1.0
+    }
+  },
   "logged": [
     "2026-11-23",
     "2026-11-24",
